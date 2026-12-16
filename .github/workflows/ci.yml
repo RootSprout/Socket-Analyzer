@@ -1,0 +1,43 @@
+name: Build & Smoke Test Packet Analyzer
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-and-run:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile packet_analyzer.c
+        run: |
+          gcc -Wall -Wextra -Werror -O2 packet_analyzer.c -o packet_analyzer
+
+      - name: Run live AF_PACKET capture smoke test
+        run: |
+          # Start a local HTTP listener so we generate real TCP traffic on loopback
+          python3 -m http.server 8080 &
+          SERVER_PID=$!
+          sleep 1
+
+          # Start raw socket packet analyzer in background with CAP_NET_RAW (sudo)
+          sudo stdbuf -oL ./packet_analyzer > capture.log 2>&1 &
+          SNIFFER_PID=$!
+          sleep 1
+
+          # Trigger an HTTP request to generate [SYN], [SYN ACK], [ACK], [ACK PSH]
+          curl -sI http://127.0.0.1:8080 || true
+          sleep 1
+
+          sudo kill $SNIFFER_PID || true
+          kill $SERVER_PID || true
+
+          echo "=== Captured Packets ==="
+          cat capture.log
+          grep -q "\[L4 TCP\]" capture.log
